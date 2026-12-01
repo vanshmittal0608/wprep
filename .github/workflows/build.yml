@@ -1,0 +1,46 @@
+name: Build W Prep APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack source
+        run: unzip -q wprep-src.zip -d src && ls src/wprep
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Build release APK
+        shell: bash
+        working-directory: src/wprep
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain testReleaseUnitTest assembleRelease 2>&1 | tee "$GITHUB_WORKSPACE/gradle.log"
+          exit ${PIPESTATUS[0]}
+      - name: Package
+        shell: bash
+        run: |
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          mkdir -p out
+          cp src/wprep/app/build/outputs/apk/release/app-release-unsigned.apk out/
+          cp "$BT/lib/apksigner.jar" out/apksigner.jar
+          "$BT/aapt2" dump badging out/app-release-unsigned.apk > out/badging.txt
+          (cd out && sha256sum * > SHA256SUMS)
+          cat out/SHA256SUMS
+      - name: Publish build
+        run: gh release create "build-${{ github.run_number }}" out/* --repo "$GITHUB_REPOSITORY" --prerelease --title "Build ${{ github.run_number }} (unsigned)" --notes "Unsigned build from ${{ github.sha }}"
+      - name: Publish log on failure
+        if: failure()
+        run: |
+          touch gradle.log
+          tail -c 900000 gradle.log > build-log.txt
+          gh release create "log-${{ github.run_number }}" build-log.txt --repo "$GITHUB_REPOSITORY" --prerelease --title "Build ${{ github.run_number }} failed" --notes "See build-log.txt"
