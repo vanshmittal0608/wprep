@@ -2,6 +2,7 @@ name: Build W Prep APK
 on:
   push:
     branches: [main]
+    paths: ["wprep-src.zip"]
   workflow_dispatch:
 permissions:
   contents: write
