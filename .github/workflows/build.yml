@@ -42,6 +42,33 @@ jobs:
           cat out/SHA256SUMS
       - name: Publish build
         run: gh release create "build-${{ github.run_number }}" out/* --repo "$GITHUB_REPOSITORY" --prerelease --title "Build ${{ github.run_number }} (unsigned)" --notes "Unsigned build from ${{ github.sha }}"
+      - name: Sign and publish to the stable download link
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.WPREP_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.WPREP_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then echo "Signing key not set; skipping."; exit 0; fi
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          echo "$KS_B64" | base64 --decode > "$RUNNER_TEMP/wprep-release.jks"
+          mkdir -p signed
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/wprep-release.jks" --ks-key-alias wprep --ks-pass env:KS_PASS --key-pass env:KS_PASS --out signed/WPrep-release.apk out/app-release-unsigned.apk
+          rm -f "$RUNNER_TEMP/wprep-release.jks"
+          "$BT/apksigner" verify --verbose --print-certs signed/WPrep-release.apk | tee signed/signature-verification.txt
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" signed/signature-verification.txt
+          grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" signed/signature-verification.txt
+          "$BT/aapt2" dump badging signed/WPrep-release.apk > signed/badging.txt
+          if grep -q "application-debuggable" signed/badging.txt; then echo "APK is debuggable"; exit 1; fi
+          grep -q "package: name='com.wprep.app'" signed/badging.txt
+          "$BT/aapt2" dump permissions signed/WPrep-release.apk | tee signed/permissions.txt
+          (cd signed && sha256sum WPrep-release.apk > WPrep-release.apk.sha256 && cat WPrep-release.apk.sha256)
+          VN=$(grep -o "versionName='[^']*'" signed/badging.txt | head -1 | cut -d"'" -f2)
+          VC=$(grep -o "versionCode='[^']*'" signed/badging.txt | head -1 | cut -d"'" -f2)
+          CERT=$(grep -m1 "certificate SHA-256 digest" signed/signature-verification.txt | sed 's/.*: //')
+          SUM=$(cut -d' ' -f1 signed/WPrep-release.apk.sha256)
+          gh release upload v1.0.0 signed/WPrep-release.apk signed/WPrep-release.apk.sha256 signed/signature-verification.txt --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit v1.0.0 --repo "$GITHUB_REPOSITORY" --title "W Prep $VN" --notes "W Prep $VN for Android (version code $VC). Download WPrep-release.apk below and open it on your phone. Package com.wprep.app. Needs Android 8.0 or newer. Signed with the new W Prep key (APK Signature Scheme v2 and v3). Certificate SHA-256: $CERT. APK SHA-256: $SUM. If you have an older W Prep app installed, uninstall it first, then install this one."
       - name: Publish log on failure
         if: failure()
         shell: bash
